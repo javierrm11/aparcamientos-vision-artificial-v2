@@ -20,6 +20,10 @@ CONF_UMBRAL       = 0.15                        # Confianza mínima YOLO adaptad
 SOLAPAMIENTO_MIN  = 0.10                        # Fracción mínima del bbox dentro del ROI (0.0-1.0)
 MODELO_YOLO       = "yolo11x.pt"                # Modelo base 11x
 
+# Clases COCO que cuentan como vehículo: 2 coche, 3 moto, 5 autobús, 7 camión.
+# Cualquier otra detección (personas, bicis, mochilas...) se descarta.
+CLASES_VEHICULO   = [2, 3, 5, 7]
+
 # ── PALETA CROMÁTICA GLOBAL BGR (OpenCV) ORIGINAL ────────────────────────────
 COL_LIBRE         = (0, 220, 80)                # Verde  — zona con plazas libres
 COL_PARCIAL       = (0, 165, 255)               # Naranja — zona parcialmente ocupada

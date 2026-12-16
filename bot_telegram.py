@@ -29,7 +29,8 @@ from config import (
     SPOTS_JSON, ESTADO_ACTUAL, NUM_PLAZAS, CONF_UMBRAL, MODELO_YOLO
 )
 from detector_yolo import (
-    cargar_spots, detectar, calcular_resultados, dibujar, guardar_estado_actual
+    cargar_spots, detectar, calcular_resultados, dibujar, guardar_estado_actual,
+    capacidades_zonas, nivel_zona,
 )
 
 # Cargamos el archivo de entorno local con las credenciales de seguridad (.env)
@@ -53,6 +54,10 @@ model = YOLO(MODELO_YOLO) # Consumo de vuestro modelo oficial de config.py
 print(f"▸ [GEOMETRÍA] Cargando mapa de plazas indexadas desde '{SPOTS_JSON}'...")
 spots = cargar_spots(SPOTS_JSON)
 print(f"  → Se han sincronizado {len(spots)} zonas de aparcamiento en la caché.\n")
+capacidades = capacidades_zonas(spots)
+
+# Último análisis realizado (lo usa /zonas para detallar la misma foto que se envió)
+ultimo_analisis = None
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -72,6 +77,14 @@ def analizar_imagen() -> tuple[dict, bytes]:
     boxes      = detectar(model, frame, conf=CONF_UMBRAL)
     resultados = calcular_resultados(spots, boxes)
     guardar_estado_actual(resultados)
+
+    global ultimo_analisis
+    from datetime import datetime
+    ultimo_analisis = {
+        "imagen":     imagen_path.name,
+        "hora":       datetime.now().strftime("%H:%M:%S"),
+        "resultados": resultados,
+    }
 
     # 3. Capa de diseño gráfico (Anotación semáforo y cajas YOLO)
     frame_viz = dibujar(frame.copy(), spots, resultados, boxes)
@@ -112,6 +125,24 @@ def formatear_respuesta(datos: dict) -> str:
     )
 
 
+EMOJI_NIVEL = {"libre": "🟢", "parcial": "🟠", "llena": "🔴"}
+
+
+def formatear_zonas(analisis: dict) -> str:
+    """Detalle por zona: vehículos dentro frente a capacidad, con el color del semáforo."""
+    lineas = [f"📍 Estado por zonas ({analisis['imagen']}, {analisis['hora']})\n"]
+    for r, cap in zip(analisis["resultados"], capacidades):
+        coches = r["coches_dentro"]
+        nivel  = nivel_zona(coches, cap)
+        libres = max(0, cap - coches)
+        if nivel == "llena":
+            detalle = "llena"
+        else:
+            detalle = f"{libres} libre{'s' if libres != 1 else ''}"
+        lineas.append(f"{EMOJI_NIVEL[nivel]} Zona {r['id']}: {coches}/{cap} — {detalle}")
+    return "\n".join(lineas)
+
+
 # ── MANEJADORES DE COMANDOS ASÍNCRONOS (ARCHITECTURE HANDLERS) ───────────────
 # ¡EXPLICACIÓN PARA EL PROFESOR!: Usamos la sintaxis 'async/await' basada en Corrutinas.
 # Esto evita que el bot se bloquee de forma síncrona mientras YOLO procesa la imagen.
@@ -121,8 +152,19 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Manejador del comando de bienvenida."""
     await update.message.reply_text(
         "👋 Hola. Soy el sistema de Inteligencia Artificial del IES Gran Capitán.\n\n"
-        "Escríbeme cualquier mensaje o usa /estado para consultar el aforo en tiempo real."
+        "Escríbeme cualquier mensaje o usa /estado para consultar el aforo en tiempo real.\n"
+        "Con /zonas te detallo cuántos vehículos hay en cada zona."
     )
+
+
+async def cmd_zonas(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Detalle por zonas del último análisis. Si aún no hay ninguno, analiza primero."""
+    try:
+        if ultimo_analisis is None:
+            analizar_imagen()
+        await update.message.reply_text(formatear_zonas(ultimo_analisis))
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ Error al obtener las zonas: {e}")
 
 
 async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -163,6 +205,7 @@ def main():
     app.add_handler(CommandHandler("start",  cmd_start))
     app.add_handler(CommandHandler("estado", cmd_estado))
     app.add_handler(CommandHandler("plazas", cmd_estado))
+    app.add_handler(CommandHandler("zonas",  cmd_zonas))
     
     # Escucha activa de texto plano (Cualquier mensaje activa el pipeline)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, msg_handler))

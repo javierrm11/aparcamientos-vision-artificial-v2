@@ -153,6 +153,7 @@ python bot_telegram.py
 | `/start` | Mensaje de bienvenida |
 | `/estado` | Analiza la siguiente imagen de prueba y devuelve la foto anotada con plazas libres/ocupadas |
 | `/plazas` | Igual que `/estado` |
+| `/zonas` | Detalle por zona del último análisis (vehículos/capacidad y color del semáforo). No avanza a la siguiente imagen |
 | Cualquier texto | Igual que `/estado` |
 
 ### Comportamiento al recibir `/estado`
@@ -171,6 +172,16 @@ python bot_telegram.py
 ⏱ Actualizado: 17:42:05
 ```
 
+### Ejemplo de `/zonas`
+
+```
+📍 Estado por zonas (2.png, 17:42:05)
+
+🔴 Zona 0: 2/2 — llena
+🟢 Zona 1: 3/9 — 6 libres
+🟠 Zona 2: 6/11 — 5 libres
+```
+
 ---
 
 ## Configuración principal (`config.py`)
@@ -181,7 +192,10 @@ CONF_UMBRAL      = 0.15   # Confianza mínima YOLO (0.0-1.0)
 SOLAPAMIENTO_MIN = 0.10   # Fracción mínima del bbox dentro del ROI (0.0-1.0)
 UMBRAL_PARCIAL   = 0.50   # Ocupación a partir de la cual la zona pasa a naranja
 MODELO_YOLO      = "yolo11x.pt"
+CLASES_VEHICULO  = [2, 3, 5, 7]  # COCO: coche, moto, autobús, camión
 ```
+
+Solo se cuentan las detecciones de `CLASES_VEHICULO`; personas, bicis y demás objetos se descartan.
 
 Aumentar `SOLAPAMIENTO_MIN` reduce falsos positivos de coches que solo rozan el borde de una zona. `UMBRAL_PARCIAL` controla el umbral entre verde y naranja (por defecto 50%).
 

@@ -18,7 +18,7 @@ from datetime import datetime
 from config import (
     SPOTS_JSON, OUTPUT_DIR, ESTADO_ACTUAL, NUM_PLAZAS, CONF_UMBRAL,
     SOLAPAMIENTO_MIN, MODELO_YOLO, COL_LIBRE, COL_PARCIAL, COL_OCUPADA,
-    COL_YOLO, UMBRAL_PARCIAL,
+    COL_YOLO, UMBRAL_PARCIAL, CLASES_VEHICULO,
 )
 
 
@@ -53,8 +53,9 @@ def bbox_en_zona(x1, y1, x2, y2, puntos) -> bool:
 
 
 def detectar(model, frame, conf) -> list:
-    """Ejecuta la inferencia sobre el tensor de imagen y extrae las bounding boxes."""
-    results = model(frame, conf=conf, verbose=False)[0]
+    """Ejecuta la inferencia sobre el tensor de imagen y extrae las bounding boxes.
+    Solo se quedan las clases de CLASES_VEHICULO (coches, motos, autobuses, camiones)."""
+    results = model(frame, conf=conf, classes=CLASES_VEHICULO, verbose=False)[0]
     boxes = []
     for box in results.boxes:
         x1, y1, x2, y2 = map(int, box.xyxy[0])
@@ -74,6 +75,32 @@ def calcular_resultados(spots, boxes) -> list:
     return resultados
 
 
+def capacidades_zonas(spots) -> list:
+    """Capacidad por zona: usa "capacidad" del JSON si existe, si no estima por área."""
+    areas = [cv2.contourArea(np.array(s.get("points", []), dtype=np.float32)) for s in spots]
+    total_area = sum(areas) or 1
+    return [
+        s["capacidad"] if "capacidad" in s
+        else max(1, round(a / total_area * NUM_PLAZAS))
+        for s, a in zip(spots, areas)
+    ]
+
+
+def nivel_zona(coches, capacidad) -> str:
+    """Clasifica la ocupación de una zona: 'libre', 'parcial' o 'llena'."""
+    if coches == 0:
+        return "libre"
+    ratio = coches / capacidad
+    if ratio >= 1.0:
+        return "llena"       # rojo
+    if ratio >= UMBRAL_PARCIAL:
+        return "parcial"     # naranja: >50%
+    return "libre"           # verde: <50%
+
+
+COLORES_NIVEL = {"libre": COL_LIBRE, "parcial": COL_PARCIAL, "llena": COL_OCUPADA}
+
+
 def dibujar(frame, spots, resultados, boxes) -> np.ndarray:
     """Capa de visualización: Genera la superposición de colores semáforo y cajas YOLO."""
     overlay = frame.copy()
@@ -82,24 +109,10 @@ def dibujar(frame, spots, resultados, boxes) -> np.ndarray:
     libres       = max(0, NUM_PLAZAS - total_coches)
     ocupadas     = NUM_PLAZAS - libres
 
-    # Capacidad por zona: usa "capacidad" del JSON si existe, si no estima por área
-    areas = [cv2.contourArea(np.array(s.get("points", []), dtype=np.float32)) for s in spots]
-    total_area = sum(areas) or 1
-    caps = [
-        s["capacidad"] if "capacidad" in s
-        else max(1, round(a / total_area * NUM_PLAZAS))
-        for s, a in zip(spots, areas)
-    ]
+    caps = capacidades_zonas(spots)
 
     def color_zona(coches, capacidad):
-        if coches == 0:
-            return COL_LIBRE
-        ratio = coches / capacidad
-        if ratio >= 1.0:
-            return COL_OCUPADA   # rojo: llena
-        if ratio >= UMBRAL_PARCIAL:
-            return COL_PARCIAL   # naranja: >50%
-        return COL_LIBRE         # verde: <50%
+        return COLORES_NIVEL[nivel_zona(coches, capacidad)]
 
     # Relleno semitransparente — solo sobre overlay, antes del blend
     for s, r, cap in zip(spots, resultados, caps):
