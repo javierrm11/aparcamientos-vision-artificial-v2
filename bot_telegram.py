@@ -34,11 +34,12 @@ from telegram.ext import (
 # REFACTORIZACIÓN INTEGRAL: Sincronización absoluta con el motor core y configuración
 from config import (
     SPOTS_JSON, ESTADO_ACTUAL, NUM_PLAZAS, CONF_UMBRAL, MODELO_YOLO,
-    SUSCRIPTORES_JSON, AVISO_INTERVALO, AVISO_CASI_LLENO,
+    SUSCRIPTORES_JSON, AVISO_INTERVALO, AVISO_CASI_LLENO, PROHIBIDAS_JSON,
 )
 from detector_yolo import (
     cargar_spots, detectar, calcular_resultados, dibujar, guardar_estado_actual,
     capacidades_zonas, nivel_zona,
+    cargar_prohibidas, calcular_infracciones, resumen_infracciones,
 )
 
 # Cargamos el archivo de entorno local con las credenciales de seguridad (.env)
@@ -63,6 +64,8 @@ print(f"▸ [GEOMETRÍA] Cargando mapa de plazas indexadas desde '{SPOTS_JSON}'.
 spots = cargar_spots(SPOTS_JSON)
 print(f"  → Se han sincronizado {len(spots)} zonas de aparcamiento en la caché.\n")
 capacidades = capacidades_zonas(spots)
+prohibidas  = cargar_prohibidas(PROHIBIDAS_JSON)
+print(f"  → {len(prohibidas)} zonas prohibidas vigiladas para detectar mal aparcados.\n")
 
 # Último análisis realizado (lo usa /zonas para detallar la misma foto que se envió)
 ultimo_analisis = None
@@ -87,6 +90,7 @@ def guardar_suscriptores():
 
 suscriptores = cargar_suscriptores()
 estado_aviso = None   # Último estado general comprobado: "libre", "casi_lleno" o "lleno"
+mal_aviso    = None   # Nº de vehículos mal aparcados en la última comprobación
 
 
 def estado_general(libres: int) -> str:
@@ -131,20 +135,22 @@ def analizar_imagen() -> tuple[dict, bytes]:
         raise FileNotFoundError(f"Fallo de E/S: No se pudo capturar el dispositivo de vídeo en {imagen_path}")
 
     # 2. Inferencia y procesamiento espacial geométrico consumiendo vuestras constantes
-    boxes      = detectar(model, frame, conf=CONF_UMBRAL)
-    resultados = calcular_resultados(spots, boxes)
-    guardar_estado_actual(resultados)
+    boxes        = detectar(model, frame, conf=CONF_UMBRAL)
+    resultados   = calcular_resultados(spots, boxes)
+    infracciones = calcular_infracciones(prohibidas, boxes)
+    guardar_estado_actual(resultados, infracciones)
 
     global ultimo_analisis
     from datetime import datetime
     ultimo_analisis = {
-        "imagen":     imagen_path.name,
-        "hora":       datetime.now().strftime("%H:%M:%S"),
-        "resultados": resultados,
+        "imagen":       imagen_path.name,
+        "hora":         datetime.now().strftime("%H:%M:%S"),
+        "resultados":   resultados,
+        "infracciones": resumen_infracciones(infracciones),
     }
 
-    # 3. Capa de diseño gráfico (Anotación semáforo y cajas YOLO)
-    frame_viz = dibujar(frame.copy(), spots, resultados, boxes)
+    # 3. Capa de diseño gráfico (Anotación semáforo, cajas YOLO y mal aparcados)
+    frame_viz = dibujar(frame.copy(), spots, resultados, boxes, prohibidas, infracciones)
     
     # GESTIÓN DE MEMORIA EN PRODUCCIÓN (Flujos binarios):
     # En lugar de guardar la imagen anotada en el disco duro del servidor para luego leerla
@@ -158,7 +164,21 @@ def analizar_imagen() -> tuple[dict, bytes]:
     total_coches = sum(r["coches_dentro"] for r in resultados)
     libres       = max(0, NUM_PLAZAS - total_coches)
     
-    return {"libres": libres, "ocupadas": NUM_PLAZAS - libres, "total": NUM_PLAZAS}, foto
+    return {
+        "libres":       libres,
+        "ocupadas":     NUM_PLAZAS - libres,
+        "total":        NUM_PLAZAS,
+        "infracciones": ultimo_analisis["infracciones"],
+    }, foto
+
+
+def texto_mal_aparcados(infracciones: list) -> str:
+    """'🚨 Mal aparcados: 1 (Calle central)' o cadena vacía si no hay ninguno."""
+    total = sum(i["vehiculos"] for i in infracciones)
+    if total == 0:
+        return ""
+    lugares = ", ".join(i["nombre"] for i in infracciones)
+    return f"🚨 Mal aparcado{'s' if total != 1 else ''}: {total} ({lugares})"
 
 
 def formatear_respuesta(datos: dict) -> str:
@@ -168,18 +188,20 @@ def formatear_respuesta(datos: dict) -> str:
     ocupadas = datos["ocupadas"]
     total    = datos["total"]
     hora     = datetime.now().strftime("%H:%M:%S")
-    
+
     if libres > 0:
-        return (
-            f"🟢 Hay {libres} plaza{'s' if libres != 1 else ''} libre{'s' if libres != 1 else ''} "
-            f"de {total}.\n"
-            f"🔴 Ocupadas: {ocupadas}/{total}\n"
-            f"⏱ Actualizado: {hora}"
-        )
-    return (
-        f"🔴 Aparcamiento completo — 0/{total} plazas libres.\n"
-        f"⏱ Actualizado: {hora}"
-    )
+        lineas = [
+            f"🟢 Hay {libres} plaza{'s' if libres != 1 else ''} libre{'s' if libres != 1 else ''} de {total}.",
+            f"🔴 Ocupadas: {ocupadas}/{total}",
+        ]
+    else:
+        lineas = [f"🔴 Aparcamiento completo — 0/{total} plazas libres."]
+
+    mal = texto_mal_aparcados(datos.get("infracciones", []))
+    if mal:
+        lineas.append(mal)
+    lineas.append(f"⏱ Actualizado: {hora}")
+    return "\n".join(lineas)
 
 
 EMOJI_NIVEL = {"libre": "🟢", "parcial": "🟠", "llena": "🔴"}
@@ -197,6 +219,17 @@ def formatear_zonas(analisis: dict) -> str:
         else:
             detalle = f"{libres} libre{'s' if libres != 1 else ''}"
         lineas.append(f"{EMOJI_NIVEL[nivel]} Zona {r['id']}: {coches}/{cap} — {detalle}")
+
+    if prohibidas:
+        lineas.append("\n🚫 Zonas prohibidas:")
+        ocupadas = {i["id"]: i["vehiculos"] for i in analisis.get("infracciones", [])}
+        for z in prohibidas:
+            nombre = z.get("nombre", f"Zona prohibida {z['id']}")
+            n = ocupadas.get(z["id"], 0)
+            if n:
+                lineas.append(f"🚨 {nombre}: {n} vehículo{'s' if n != 1 else ''} mal aparcado{'s' if n != 1 else ''}")
+            else:
+                lineas.append(f"✅ {nombre}: despejada")
     return "\n".join(lineas)
 
 
@@ -253,13 +286,14 @@ async def boton_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_avisame(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Suscribe el chat a los avisos de cambio de estado (libre / casi lleno / lleno)."""
-    global estado_aviso
+    global estado_aviso, mal_aviso
     chat_id = update.effective_chat.id
     try:
         if ultimo_analisis is None:
             analizar_imagen()
         total_coches = sum(r["coches_dentro"] for r in ultimo_analisis["resultados"])
         datos = {"libres": max(0, NUM_PLAZAS - total_coches), "total": NUM_PLAZAS}
+        infracciones = ultimo_analisis["infracciones"]
     except Exception as e:
         await update.message.reply_text(f"⚠️ Error crítico en el pipeline: {e}")
         return
@@ -269,13 +303,21 @@ async def cmd_avisame(update: Update, context: ContextTypes.DEFAULT_TYPE):
     guardar_suscriptores()
     # Referencia de partida: solo se avisará cuando cambie respecto a esto
     estado_aviso = estado_general(datos["libres"])
+    mal_aviso    = sum(i["vehiculos"] for i in infracciones)
+
+    ahora = formatear_aviso(datos)
+    mal = texto_mal_aparcados(infracciones)
+    if mal:
+        ahora += f"\n{mal}"
+    extra_prohibidas = " También te avisaré si alguien aparca en una zona prohibida." if prohibidas else ""
 
     cabecera = "🔔 Ya tenías los avisos activados." if ya_estaba else "🔔 Avisos activados."
     await update.message.reply_text(
         f"{cabecera}\n"
         f"Te escribiré cuando el aparcamiento pase a estar libre, casi lleno "
-        f"(≤{AVISO_CASI_LLENO} plazas) o lleno. Compruebo cada {AVISO_INTERVALO} s.\n\n"
-        f"Ahora mismo: {formatear_aviso(datos)}\n\n"
+        f"(≤{AVISO_CASI_LLENO} plazas) o lleno.{extra_prohibidas} "
+        f"Compruebo cada {AVISO_INTERVALO} s.\n\n"
+        f"Ahora mismo: {ahora}\n\n"
         f"Usa /noavisar para desactivarlos."
     )
 
@@ -293,30 +335,48 @@ async def cmd_noavisar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def comprobar_aparcamiento(context: ContextTypes.DEFAULT_TYPE):
     """
-    TAREA PERIÓDICA (JobQueue): cada AVISO_INTERVALO segundos analiza la cámara y,
-    si el estado general ha cambiado, avisa a todos los suscriptores.
+    TAREA PERIÓDICA (JobQueue): cada AVISO_INTERVALO segundos analiza la cámara y avisa
+    a todos los suscriptores si:
+      - el estado general cambia (libre / casi lleno / lleno), o
+      - aparece un vehículo mal aparcado (con la foto), o el último deja de estarlo.
     Solo trabaja si hay alguien suscrito, para no gastar CPU en vano.
+    La primera lectura tras arrancar solo fija la referencia, sin avisar.
     """
-    global estado_aviso
+    global estado_aviso, mal_aviso
     if not suscriptores:
         return
     try:
-        datos, _ = analizar_imagen()
+        datos, foto = analizar_imagen()
     except Exception as e:
         print(f"⚠ [AVISOS] Error al analizar: {e}")
         return
 
     estado = estado_general(datos["libres"])
-    if estado == estado_aviso:
-        return
-    anterior, estado_aviso = estado_aviso, estado
-    if anterior is None:
-        return   # Primera lectura tras arrancar: solo fija la referencia
+    mal    = sum(i["vehiculos"] for i in datos["infracciones"])
+    avisos = []   # (texto, foto en bytes o None)
 
-    texto = f"🔔 Aviso del aparcamiento\n{formatear_aviso(datos)}"
+    if estado_aviso is not None and estado != estado_aviso:
+        avisos.append((f"🔔 Aviso del aparcamiento\n{formatear_aviso(datos)}", None))
+    if mal_aviso is not None:
+        if mal > mal_aviso:
+            avisos.append((f"🔔 Aviso del aparcamiento\n{texto_mal_aparcados(datos['infracciones'])}",
+                           foto.getvalue()))
+        elif mal == 0 and mal_aviso > 0:
+            avisos.append(("🔔 Aviso del aparcamiento\n✅ Ya no hay vehículos mal aparcados.", None))
+    estado_aviso, mal_aviso = estado, mal
+
+    for texto, imagen in avisos:
+        await enviar_a_suscriptores(context.bot, texto, imagen)
+
+
+async def enviar_a_suscriptores(bot, texto: str, imagen: bytes = None):
+    """Envía un aviso (texto o foto con pie) a todos los suscritos."""
     for chat_id in list(suscriptores):
         try:
-            await context.bot.send_message(chat_id, texto)
+            if imagen is not None:
+                await bot.send_photo(chat_id, photo=imagen, caption=texto)
+            else:
+                await bot.send_message(chat_id, texto)
         except Forbidden:
             # El usuario ha bloqueado el bot: lo damos de baja
             suscriptores.discard(chat_id)

@@ -17,11 +17,12 @@ en estructuras de datos poligonales (arrays de NumPy) indexadas en un archivo JS
 
 import cv2
 import json
+import argparse
 import numpy as np
 from pathlib import Path
 
 # REFACTORIZACIÓN INTEGRAL: Acoplamiento seguro a la configuración centralizada
-from config import SPOTS_JSON, COL_LIBRE, COL_OCUPADA
+from config import SPOTS_JSON, PROHIBIDAS_JSON, COL_LIBRE, COL_OCUPADA, COL_PROHIBIDA
 
 # Configuraciones de interfaz locales (Mantenemos vuestras preferencias estéticas)
 IMG_PATH    = Path("imgs/1.png")          # Frame estático base del parking
@@ -48,10 +49,10 @@ def save_spots(spots: list, json_path: Path):
     """Vuelca las coordenadas estructurales a un fichero estructurado JSON."""
     json_path.parent.mkdir(parents=True, exist_ok=True)
     with open(json_path, 'w', encoding='utf-8') as f:
-        json.dump(spots, f, indent=2)
+        json.dump(spots, f, indent=2, ensure_ascii=False)
 
 
-def render(base_img, spots, current_pts, scale, status_msg) -> np.ndarray:
+def render(base_img, spots, current_pts, scale, status_msg, color=COL_CLOSED) -> np.ndarray:
     """Motor de renderizado gráfico OpenCV en tiempo real sobre búfer temporal."""
     frame = base_img.copy()
 
@@ -61,7 +62,7 @@ def render(base_img, spots, current_pts, scale, status_msg) -> np.ndarray:
         pts = np.array(spot["points"], np.int32)
         pts_scaled = (pts * scale).astype(np.int32)
         
-        cv2.polylines(frame, [pts_scaled], isClosed=True, color=COL_CLOSED, thickness=2)
+        cv2.polylines(frame, [pts_scaled], isClosed=True, color=color, thickness=2)
         
         moments = cv2.moments(pts_scaled)
         if moments["m00"] != 0:
@@ -71,7 +72,7 @@ def render(base_img, spots, current_pts, scale, status_msg) -> np.ndarray:
             cx, cy = pts_scaled[0][0], pts_scaled[0][1]
             
         cv2.putText(frame, str(spot_id), (cx - 8, cy + 6),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, COL_CLOSED, 2, cv2.LINE_AA)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2, cv2.LINE_AA)
 
     # 2. RENDERIZADO DEL POLÍGONO EN CONSTRUCCIÓN (Línea elástica)
     if current_pts:
@@ -91,6 +92,16 @@ def render(base_img, spots, current_pts, scale, status_msg) -> np.ndarray:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Marcar zonas de plazas o zonas prohibidas")
+    parser.add_argument("--prohibidas", action="store_true",
+                        help="Marcar zonas prohibidas (calles, pasos, salidas) en vez de plazas")
+    args = parser.parse_args()
+
+    modo_prohibidas = args.prohibidas
+    json_path = PROHIBIDAS_JSON if modo_prohibidas else SPOTS_JSON
+    color     = COL_PROHIBIDA   if modo_prohibidas else COL_CLOSED
+    tipo      = "Zonas prohibidas" if modo_prohibidas else "Plazas"
+
     if not IMG_PATH.exists():
         print(f"❌ Error crítico: No se encuentra la imagen de referencia en {IMG_PATH}")
         return
@@ -106,10 +117,10 @@ def main():
     new_h = int(orig_h * scale)
     base_img = cv2.resize(orig_img, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
-    spots = load_spots(SPOTS_JSON)
+    spots = load_spots(json_path)
     current_pts = []
-    pendiente_capacidad = None  # ID de zona recién cerrada que espera input de capacidad
-    status_msg = f"Controles — Clic: Añadir | Doble Clic: Cerrar Plaza | Plazas: {len(spots)}"
+    pendiente_capacidad = None  # ID de zona recién cerrada que espera input (capacidad o nombre)
+    status_msg = f"Controles — Clic: Añadir | Doble Clic: Cerrar Zona | {tipo}: {len(spots)}"
 
     WIN = "Calibrador de Plazas de Aparcamiento"
     cv2.namedWindow(WIN)
@@ -129,19 +140,33 @@ def main():
                 spots.append({"id": next_id, "points": list(current_pts)})
                 current_pts = []
                 pendiente_capacidad = next_id
-                status_msg = f"✓ Zona {next_id} cerrada — escribe la capacidad en la consola"
+                dato = "el nombre" if modo_prohibidas else "la capacidad"
+                status_msg = f"✓ Zona {next_id} cerrada — escribe {dato} en la consola"
             else:
                 status_msg = "⚠ Error geométrico: Se requieren mínimo 3 vértices para cerrar una ROI"
 
         elif event == cv2.EVENT_LBUTTONDOWN:
             current_pts.append([ox, oy])
-            status_msg = f"Vértice {len(current_pts)} registrado ({ox}, {oy}) | Plazas: {len(spots)}"
+            status_msg = f"Vértice {len(current_pts)} registrado ({ox}, {oy}) | {tipo}: {len(spots)}"
 
     cv2.setMouseCallback(WIN, mouse_cb)
 
     while True:
-        frame = render(base_img, spots, current_pts, scale, status_msg)
+        frame = render(base_img, spots, current_pts, scale, status_msg, color)
         cv2.imshow(WIN, frame)
+
+        # Zona prohibida recién cerrada: pedir un nombre para los avisos del bot
+        if pendiente_capacidad is not None and modo_prohibidas:
+            cv2.waitKey(1)  # forzar refresco antes de bloquear en input()
+            zone_id = pendiente_capacidad
+            pendiente_capacidad = None
+            try:
+                nombre = input(f"  Nombre de la zona prohibida {zone_id} (ej. 'Salida de emergencia') "
+                               f"[Enter = 'Zona prohibida {zone_id}']: ").strip()
+            except EOFError:
+                nombre = ""
+            spots[-1]["nombre"] = nombre or f"Zona prohibida {zone_id}"
+            status_msg = f"✓ '{spots[-1]['nombre']}' cerrada | {tipo}: {len(spots)}"
 
         # Preguntar capacidad real en consola justo tras cerrar una zona
         if pendiente_capacidad is not None:
@@ -163,11 +188,11 @@ def main():
         if key in (27, ord('q'), ord('Q')):
             ans = input("⚠ Se han detectado cambios. ¿Desea salvar la sesión? [s/N]: ").strip().lower()
             if ans == 's':
-                save_spots(spots, SPOTS_JSON)
+                save_spots(spots, json_path)
             break
         elif key in (ord('s'), ord('S')):
-            save_spots(spots, SPOTS_JSON)
-            status_msg = f"✓ Archivo '{SPOTS_JSON}' serializado correctamente | Total: {len(spots)}"
+            save_spots(spots, json_path)
+            status_msg = f"✓ Archivo '{json_path}' serializado correctamente | Total: {len(spots)}"
         elif key in (ord('u'), ord('U')):
             if current_pts:
                 current_pts.pop()

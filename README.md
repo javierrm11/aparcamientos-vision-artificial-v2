@@ -65,7 +65,9 @@ aparcamiento/
     ├── 3.png
     ├── video.webm            # Vídeo de prueba de la misma cámara
     ├── ejemplo1-3.png        # Ejemplos de salida para este README
+    ├── ejemplo_mal_aparcado.jpg
     ├── spots.json            # Zonas ROI guardadas
+    ├── prohibidas.json       # Zonas prohibidas (calles, pasos, salidas) para detectar mal aparcados
     ├── estado_actual.json    # Estado más reciente (generado automáticamente)
     └── capturas/             # Histórico (al analizar una imagen o pulsar G en vídeo)
         ├── captura_YYYYMMDD_HHMMSS.png
@@ -95,6 +97,18 @@ python marcar_plazas.py
 
 Cada zona representa un **grupo de plazas**. Al cerrar cada zona, la consola pregunta cuántas plazas reales tiene; ese valor se guarda como `capacidad` en `spots.json`. El total global se configura con `NUM_PLAZAS` en `config.py`.
 
+### Zonas prohibidas (mal aparcados)
+
+Con la misma herramienta se marcan las zonas donde **no se puede aparcar**: la calle de circulación, pasos de peatones, salidas de emergencia, vados...
+
+```bash
+python marcar_plazas.py --prohibidas
+```
+
+Los controles son los mismos. Al cerrar cada zona, la consola pide un nombre (por ejemplo `Salida de emergencia`), que es el que aparece en la imagen y en los avisos del bot. Se guardan en `imgs/prohibidas.json`, que es opcional: si no existe, el sistema funciona igual sin detectar mal aparcados.
+
+El repositorio incluye una zona de ejemplo, la **calle central** del aparcamiento de prueba.
+
 ---
 
 ## Paso 2 — Ejecutar el detector
@@ -116,6 +130,7 @@ python detector_yolo.py                            # Webcam (cámara 0)
 | `--cada` | `5` | En vídeo/webcam, analiza 1 de cada N fotogramas |
 | `--visual` | off | En imagen, guarda también la imagen anotada en `imgs/capturas/` |
 | `--spots` | `imgs/spots.json` | Ruta al archivo de zonas |
+| `--prohibidas` | `imgs/prohibidas.json` | Ruta al archivo de zonas prohibidas (opcional) |
 
 En modo imagen genera `imgs/estado_actual.json` y guarda el estado en `imgs/capturas/`.
 
@@ -183,14 +198,26 @@ Cada foto de `/estado` lleva dos botones:
 ⏱ Actualizado: 17:42:05
 ```
 
+Si hay algún vehículo en una zona prohibida, se añade una línea:
+
+```
+🟢 Hay 7 plazas libres de 22.
+🔴 Ocupadas: 15/22
+🚨 Mal aparcado: 1 (Calle central)
+⏱ Actualizado: 17:42:05
+```
+
 ### Ejemplo de `/zonas`
 
 ```
-📍 Estado por zonas (2.png, 17:42:05)
+📍 Estado por zonas (1.png, 17:42:05)
 
 🔴 Zona 0: 2/2 — llena
-🟢 Zona 1: 3/9 — 6 libres
-🟠 Zona 2: 6/11 — 5 libres
+🟠 Zona 1: 5/9 — 4 libres
+🟠 Zona 2: 8/11 — 3 libres
+
+🚫 Zonas prohibidas:
+🚨 Calle central: 1 vehículo mal aparcado
 ```
 
 ### Avisos (`/avisame`)
@@ -210,6 +237,17 @@ Cada `AVISO_INTERVALO` segundos una tarea periódica analiza la cámara y, **sol
 🟠 Casi lleno: solo quedan 4 plazas libres de 22.
 ```
 
+Si hay zonas prohibidas, también avisa de los **mal aparcados**:
+
+- Cuando aparece un vehículo nuevo en una zona prohibida, envía la **foto anotada** con el vehículo marcado:
+  ```
+  🔔 Aviso del aparcamiento
+  🚨 Mal aparcado: 1 (Calle central)
+  ```
+- Cuando ya no queda ninguno: `✅ Ya no hay vehículos mal aparcados.`
+
+Detalles:
+
 - La tarea solo analiza si hay alguien suscrito, para no gastar CPU.
 - Los chats suscritos se guardan en `suscriptores.json` (no se sube al repositorio), así que siguen suscritos aunque se reinicie el bot.
 - Si un usuario bloquea el bot, se le da de baja automáticamente.
@@ -228,7 +266,10 @@ MODELO_YOLO      = "yolo11x.pt"
 CLASES_VEHICULO  = [2, 3, 5, 7]  # COCO: coche, moto, autobús, camión
 AVISO_INTERVALO  = 30     # Segundos entre comprobaciones de /avisame
 AVISO_CASI_LLENO = 5      # Con estas plazas libres o menos: "casi lleno"
+SOLAPAMIENTO_PROHIBIDA = 0.40  # Fracción del bbox dentro de una zona prohibida para marcarlo como mal aparcado
 ```
+
+`SOLAPAMIENTO_PROHIBIDA` es más estricto que `SOLAPAMIENTO_MIN` para que un coche bien aparcado cuyo morro asoma un poco a la calle no cuente como mal aparcado.
 
 Solo se cuentan las detecciones de `CLASES_VEHICULO`; personas, bicis y demás objetos se descartan.
 
@@ -241,6 +282,7 @@ Aumentar `SOLAPAMIENTO_MIN` reduce falsos positivos de coches que solo rozan el 
 | Verde | 0 coches o menos del 50% de la capacidad ocupada |
 | Naranja | Entre 50% y 99% de la capacidad ocupada |
 | Rojo | Zona llena (100% o más) |
+| Magenta | Zona prohibida (relleno intenso y caja `MAL APARCADO` si hay un vehículo dentro) |
 
 La capacidad de cada zona se lee del campo `capacidad` en `spots.json`. Si no está definido, se estima proporcionalmente al área del polígono respecto al total.
 
@@ -307,8 +349,26 @@ Escribe el número real de plazas o pulsa Enter para dejar que el detector lo es
     { "id": 0, "coches_dentro": 3 },
     { "id": 1, "coches_dentro": 2 },
     { "id": 2, "coches_dentro": 6 }
+  ],
+  "mal_aparcados": 1,
+  "infracciones": [
+    { "id": 0, "nombre": "Calle central", "vehiculos": 1 }
   ]
 }
+```
+
+## Formato de `prohibidas.json`
+
+Igual que `spots.json`, pero con `nombre` en lugar de `capacidad`:
+
+```json
+[
+  {
+    "id": 0,
+    "nombre": "Calle central",
+    "points": [[640, 180], [900, 180], [1010, 330], ["..."]]
+  }
+]
 ```
 
 ---
@@ -329,6 +389,10 @@ Escribe el número real de plazas o pulsa Enter para dejar que el detector lo es
 ![ejemplo](./imgs/ejemplo2.png)
 ![ejemplo](./imgs/ejemplo3.png)
 
+Con zonas prohibidas: la furgoneta parada en mitad de la calle central se marca como mal aparcada.
+
+![mal aparcado](./imgs/ejemplo_mal_aparcado.jpg)
+
 ---
 ## Mejoras posibles
 
@@ -336,17 +400,12 @@ Escribe el número real de plazas o pulsa Enter para dejar que el detector lo es
 
 | Mejora | Descripción |
 |--------|-------------|
-| **Filtro por clase COCO** | Ignorar personas, bicicletas o bolsas usando las clases COCO (2=car, 3=moto, 5=bus, 7=truck) |
-| **Zona de pasillo/exclusión** | Marcar zonas que se excluyen del conteo para ignorar el carril de circulación |
 | **Imagen desde cámara IP** | Reemplazar las imágenes de prueba por un frame capturado en tiempo real de una cámara RTSP |
 
 ### Bot de Telegram
 
 | Mejora | Descripción |
 |--------|-------------|
-| **Avisos automáticos** | Notificar a los suscriptores cuando el aparcamiento se llena o vuelve a tener plazas |
-| **Actualización periódica** | Capturar automáticamente un frame de la cámara cada N minutos y analizarlo |
-| **Lista de usuarios** | Guardar qué usuarios han hecho `/start` para enviarles alertas push |
 | **Comando `/foto`** | Devolver la última captura anotada guardada en `imgs/capturas/` |
 
 ### Infraestructura
