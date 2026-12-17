@@ -30,6 +30,13 @@ SOLAPAMIENTO_PROHIBIDA = 0.40   # Fracción mínima del bbox dentro de la zona p
                                 # como mal aparcado (más estricto que en plazas para no
                                 # confundir coches bien aparcados que asoman un poco)
 
+# ── CONTADOR DE ENTRADAS Y SALIDAS (contador_entradas.py) ────────────────────
+LINEA_JSON        = Path("imgs/linea_entrada.json")   # Línea virtual de la entrada
+MOVIMIENTOS_CSV   = OUTPUT_DIR / "movimientos.csv"    # Registro de cada entrada/salida
+TRACKER           = "bytetrack.yaml"                  # Algoritmo de seguimiento de ultralytics
+MARGEN_LINEA      = 15                                # Píxeles de zona muerta a cada lado de la
+                                                      # línea para no contar temblores del bbox
+
 # ── AVISOS DEL BOT DE TELEGRAM (/avisame) ────────────────────────────────────
 SUSCRIPTORES_JSON = Path("suscriptores.json")   # Chats suscritos (no se sube al repo)
 AVISO_INTERVALO   = 30                          # Segundos entre comprobaciones automáticas
