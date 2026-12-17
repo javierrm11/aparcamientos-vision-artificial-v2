@@ -24,6 +24,11 @@ MODELO_YOLO       = "yolo11x.pt"                # Modelo base 11x
 # Cualquier otra detección (personas, bicis, mochilas...) se descarta.
 CLASES_VEHICULO   = [2, 3, 5, 7]
 
+# ── AVISOS DEL BOT DE TELEGRAM (/avisame) ────────────────────────────────────
+SUSCRIPTORES_JSON = Path("suscriptores.json")   # Chats suscritos (no se sube al repo)
+AVISO_INTERVALO   = 30                          # Segundos entre comprobaciones automáticas
+AVISO_CASI_LLENO  = 5                           # Con estas plazas libres o menos: "casi lleno"
+
 # ── PALETA CROMÁTICA GLOBAL BGR (OpenCV) ORIGINAL ────────────────────────────
 COL_LIBRE         = (0, 220, 80)                # Verde  — zona con plazas libres
 COL_PARCIAL       = (0, 165, 255)               # Naranja — zona parcialmente ocupada

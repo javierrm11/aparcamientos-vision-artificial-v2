@@ -15,18 +15,26 @@ Implementa un diseño de ejecución asíncrona para soportar concurrencia masiva
 
 import io
 import os
+import json
 import itertools
 import cv2
 from pathlib import Path
 from dotenv import load_dotenv
 
 # Librerías del Framework Asíncrono de Telegram
-from telegram import Update
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram import (
+    Update, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto,
+)
+from telegram.error import Forbidden, BadRequest
+from telegram.ext import (
+    ApplicationBuilder, CommandHandler, CallbackQueryHandler, MessageHandler,
+    filters, ContextTypes,
+)
 
 # REFACTORIZACIÓN INTEGRAL: Sincronización absoluta con el motor core y configuración
 from config import (
-    SPOTS_JSON, ESTADO_ACTUAL, NUM_PLAZAS, CONF_UMBRAL, MODELO_YOLO
+    SPOTS_JSON, ESTADO_ACTUAL, NUM_PLAZAS, CONF_UMBRAL, MODELO_YOLO,
+    SUSCRIPTORES_JSON, AVISO_INTERVALO, AVISO_CASI_LLENO,
 )
 from detector_yolo import (
     cargar_spots, detectar, calcular_resultados, dibujar, guardar_estado_actual,
@@ -59,6 +67,55 @@ capacidades = capacidades_zonas(spots)
 # Último análisis realizado (lo usa /zonas para detallar la misma foto que se envió)
 ultimo_analisis = None
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+# ── AVISOS: SUSCRIPTORES PERSISTENTES ────────────────────────────────────────
+# Los chats suscritos con /avisame se guardan en un JSON para que sobrevivan a
+# un reinicio del bot.
+
+def cargar_suscriptores() -> set:
+    if not SUSCRIPTORES_JSON.exists():
+        return set()
+    with open(SUSCRIPTORES_JSON, "r", encoding="utf-8") as f:
+        return set(json.load(f))
+
+
+def guardar_suscriptores():
+    with open(SUSCRIPTORES_JSON, "w", encoding="utf-8") as f:
+        json.dump(sorted(suscriptores), f)
+
+
+suscriptores = cargar_suscriptores()
+estado_aviso = None   # Último estado general comprobado: "libre", "casi_lleno" o "lleno"
+
+
+def estado_general(libres: int) -> str:
+    if libres == 0:
+        return "lleno"
+    if libres <= AVISO_CASI_LLENO:
+        return "casi_lleno"
+    return "libre"
+
+
+def plazas_libres_txt(n: int) -> str:
+    return f"{n} plaza libre" if n == 1 else f"{n} plazas libres"
+
+
+def formatear_aviso(datos: dict) -> str:
+    libres, total = datos["libres"], datos["total"]
+    estado = estado_general(libres)
+    if estado == "lleno":
+        return f"🔴 Aparcamiento completo: 0/{total} plazas libres."
+    if estado == "casi_lleno":
+        return f"🟠 Casi lleno: solo queda{'' if libres == 1 else 'n'} {plazas_libres_txt(libres)} de {total}."
+    return f"🟢 ¡Hay sitio! {plazas_libres_txt(libres).capitalize()} de {total}."
+
+
+# Botones que acompañan a cada foto del estado
+TECLADO_ESTADO = InlineKeyboardMarkup([[
+    InlineKeyboardButton("🔄 Actualizar", callback_data="actualizar"),
+    InlineKeyboardButton("📍 Zonas",      callback_data="zonas"),
+]])
 
 
 def analizar_imagen() -> tuple[dict, bytes]:
@@ -153,18 +210,129 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "👋 Hola. Soy el sistema de Inteligencia Artificial del IES Gran Capitán.\n\n"
         "Escríbeme cualquier mensaje o usa /estado para consultar el aforo en tiempo real.\n"
-        "Con /zonas te detallo cuántos vehículos hay en cada zona."
+        "Con /zonas te detallo cuántos vehículos hay en cada zona.\n"
+        "Con /avisame te escribo cuando el aparcamiento se llene o quede sitio (/noavisar para dejarlo)."
     )
 
 
-async def cmd_zonas(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def texto_zonas() -> str:
     """Detalle por zonas del último análisis. Si aún no hay ninguno, analiza primero."""
+    if ultimo_analisis is None:
+        analizar_imagen()
+    return formatear_zonas(ultimo_analisis)
+
+
+async def cmd_zonas(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        await update.message.reply_text(texto_zonas())
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ Error al obtener las zonas: {e}")
+
+
+async def boton_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Botones bajo la foto: 'Actualizar' cambia la foto en el mismo mensaje, 'Zonas' da el detalle."""
+    query = update.callback_query
+    try:
+        if query.data == "actualizar":
+            await query.answer("🔍 Analizando aparcamiento...")
+            datos, foto = analizar_imagen()
+            await query.edit_message_media(
+                InputMediaPhoto(foto, caption=formatear_respuesta(datos)),
+                reply_markup=TECLADO_ESTADO,
+            )
+        elif query.data == "zonas":
+            await query.answer()
+            await query.message.reply_text(texto_zonas())
+    except BadRequest as e:
+        # Telegram rechaza la edición si el mensaje no ha cambiado; no es un error real
+        if "not modified" not in str(e).lower():
+            await query.message.reply_text(f"⚠️ Error al actualizar: {e}")
+    except Exception as e:
+        await query.message.reply_text(f"⚠️ Error crítico en el pipeline: {e}")
+
+
+async def cmd_avisame(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Suscribe el chat a los avisos de cambio de estado (libre / casi lleno / lleno)."""
+    global estado_aviso
+    chat_id = update.effective_chat.id
     try:
         if ultimo_analisis is None:
             analizar_imagen()
-        await update.message.reply_text(formatear_zonas(ultimo_analisis))
+        total_coches = sum(r["coches_dentro"] for r in ultimo_analisis["resultados"])
+        datos = {"libres": max(0, NUM_PLAZAS - total_coches), "total": NUM_PLAZAS}
     except Exception as e:
-        await update.message.reply_text(f"⚠️ Error al obtener las zonas: {e}")
+        await update.message.reply_text(f"⚠️ Error crítico en el pipeline: {e}")
+        return
+
+    ya_estaba = chat_id in suscriptores
+    suscriptores.add(chat_id)
+    guardar_suscriptores()
+    # Referencia de partida: solo se avisará cuando cambie respecto a esto
+    estado_aviso = estado_general(datos["libres"])
+
+    cabecera = "🔔 Ya tenías los avisos activados." if ya_estaba else "🔔 Avisos activados."
+    await update.message.reply_text(
+        f"{cabecera}\n"
+        f"Te escribiré cuando el aparcamiento pase a estar libre, casi lleno "
+        f"(≤{AVISO_CASI_LLENO} plazas) o lleno. Compruebo cada {AVISO_INTERVALO} s.\n\n"
+        f"Ahora mismo: {formatear_aviso(datos)}\n\n"
+        f"Usa /noavisar para desactivarlos."
+    )
+
+
+async def cmd_noavisar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cancela la suscripción a los avisos."""
+    chat_id = update.effective_chat.id
+    if chat_id in suscriptores:
+        suscriptores.discard(chat_id)
+        guardar_suscriptores()
+        await update.message.reply_text("🔕 Avisos desactivados. Usa /avisame para volver a activarlos.")
+    else:
+        await update.message.reply_text("No tenías los avisos activados. Usa /avisame para activarlos.")
+
+
+async def comprobar_aparcamiento(context: ContextTypes.DEFAULT_TYPE):
+    """
+    TAREA PERIÓDICA (JobQueue): cada AVISO_INTERVALO segundos analiza la cámara y,
+    si el estado general ha cambiado, avisa a todos los suscriptores.
+    Solo trabaja si hay alguien suscrito, para no gastar CPU en vano.
+    """
+    global estado_aviso
+    if not suscriptores:
+        return
+    try:
+        datos, _ = analizar_imagen()
+    except Exception as e:
+        print(f"⚠ [AVISOS] Error al analizar: {e}")
+        return
+
+    estado = estado_general(datos["libres"])
+    if estado == estado_aviso:
+        return
+    anterior, estado_aviso = estado_aviso, estado
+    if anterior is None:
+        return   # Primera lectura tras arrancar: solo fija la referencia
+
+    texto = f"🔔 Aviso del aparcamiento\n{formatear_aviso(datos)}"
+    for chat_id in list(suscriptores):
+        try:
+            await context.bot.send_message(chat_id, texto)
+        except Forbidden:
+            # El usuario ha bloqueado el bot: lo damos de baja
+            suscriptores.discard(chat_id)
+            guardar_suscriptores()
+        except Exception as e:
+            print(f"⚠ [AVISOS] No se pudo avisar a {chat_id}: {e}")
+
+
+async def registrar_comandos(app):
+    """Publica el menú de comandos que Telegram muestra al escribir '/'."""
+    await app.bot.set_my_commands([
+        BotCommand("estado",   "Plazas libres con foto"),
+        BotCommand("zonas",    "Detalle por zonas"),
+        BotCommand("avisame",  "Avisarme cuando cambie el estado"),
+        BotCommand("noavisar", "Desactivar los avisos"),
+    ])
 
 
 async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -179,7 +347,9 @@ async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.delete()
         
         # Despachamos el paquete multimedia (Imagen procesada + Texto formateado)
-        await update.message.reply_photo(photo=foto, caption=formatear_respuesta(datos))
+        await update.message.reply_photo(
+            photo=foto, caption=formatear_respuesta(datos), reply_markup=TECLADO_ESTADO
+        )
         
     except FileNotFoundError as e:
         await msg.edit_text(f"⚠️ Error de hardware: {e}")
@@ -199,14 +369,20 @@ def main():
         raise RuntimeError("Error de entorno: TELEGRAM_TOKEN no configurado en el archivo .env")
 
     # Inicialización del motor asíncronico de la aplicación
-    app = ApplicationBuilder().token(token).build()
-    
+    app = ApplicationBuilder().token(token).post_init(registrar_comandos).build()
+
     # Registro de rutas y comandos (Event Listeners)
-    app.add_handler(CommandHandler("start",  cmd_start))
-    app.add_handler(CommandHandler("estado", cmd_estado))
-    app.add_handler(CommandHandler("plazas", cmd_estado))
-    app.add_handler(CommandHandler("zonas",  cmd_zonas))
-    
+    app.add_handler(CommandHandler("start",    cmd_start))
+    app.add_handler(CommandHandler("estado",   cmd_estado))
+    app.add_handler(CommandHandler("plazas",   cmd_estado))
+    app.add_handler(CommandHandler("zonas",    cmd_zonas))
+    app.add_handler(CommandHandler("avisame",  cmd_avisame))
+    app.add_handler(CommandHandler("noavisar", cmd_noavisar))
+    app.add_handler(CallbackQueryHandler(boton_handler))
+
+    # Comprobación periódica para los avisos
+    app.job_queue.run_repeating(comprobar_aparcamiento, interval=AVISO_INTERVALO, first=AVISO_INTERVALO)
+
     # Escucha activa de texto plano (Cualquier mensaje activa el pipeline)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, msg_handler))
 

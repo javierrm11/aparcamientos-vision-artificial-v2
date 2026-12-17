@@ -40,7 +40,7 @@ venv\Scripts\activate        # Windows
 ```
 
 ```bash
-pip install ultralytics opencv-python numpy python-telegram-bot python-dotenv
+pip install ultralytics opencv-python numpy "python-telegram-bot[job-queue]" python-dotenv
 ```
 
 El modelo `yolo11x.pt` se descarga automáticamente la primera vez.
@@ -154,7 +154,18 @@ python bot_telegram.py
 | `/estado` | Analiza la siguiente imagen de prueba y devuelve la foto anotada con plazas libres/ocupadas |
 | `/plazas` | Igual que `/estado` |
 | `/zonas` | Detalle por zona del último análisis (vehículos/capacidad y color del semáforo). No avanza a la siguiente imagen |
+| `/avisame` | Activa los avisos: el bot te escribe cuando el aparcamiento cambia de estado |
+| `/noavisar` | Desactiva los avisos |
 | Cualquier texto | Igual que `/estado` |
+
+Al arrancar, el bot publica este menú de comandos en Telegram, así que aparece al escribir `/`.
+
+### Botones bajo la foto
+
+Cada foto de `/estado` lleva dos botones:
+
+- **🔄 Actualizar**: analiza la siguiente imagen y cambia la foto **en el mismo mensaje**, sin llenar el chat.
+- **📍 Zonas**: responde con el detalle por zonas (igual que `/zonas`).
 
 ### Comportamiento al recibir `/estado`
 
@@ -182,6 +193,28 @@ python bot_telegram.py
 🟠 Zona 2: 6/11 — 5 libres
 ```
 
+### Avisos (`/avisame`)
+
+El aparcamiento tiene tres estados generales:
+
+| Estado | Condición |
+|--------|-----------|
+| 🟢 Libre | Más de `AVISO_CASI_LLENO` plazas libres |
+| 🟠 Casi lleno | Entre 1 y `AVISO_CASI_LLENO` plazas libres |
+| 🔴 Lleno | 0 plazas libres |
+
+Cada `AVISO_INTERVALO` segundos una tarea periódica analiza la cámara y, **solo si el estado ha cambiado**, avisa a todos los suscritos:
+
+```
+🔔 Aviso del aparcamiento
+🟠 Casi lleno: solo quedan 4 plazas libres de 22.
+```
+
+- La tarea solo analiza si hay alguien suscrito, para no gastar CPU.
+- Los chats suscritos se guardan en `suscriptores.json` (no se sube al repositorio), así que siguen suscritos aunque se reinicie el bot.
+- Si un usuario bloquea el bot, se le da de baja automáticamente.
+- Con la cámara simulada, la comprobación periódica también avanza la rotación `1.png → 2.png → 3.png`, igual que haría una cámara real que cambia con el tiempo.
+
 ---
 
 ## Configuración principal (`config.py`)
@@ -193,6 +226,8 @@ SOLAPAMIENTO_MIN = 0.10   # Fracción mínima del bbox dentro del ROI (0.0-1.0)
 UMBRAL_PARCIAL   = 0.50   # Ocupación a partir de la cual la zona pasa a naranja
 MODELO_YOLO      = "yolo11x.pt"
 CLASES_VEHICULO  = [2, 3, 5, 7]  # COCO: coche, moto, autobús, camión
+AVISO_INTERVALO  = 30     # Segundos entre comprobaciones de /avisame
+AVISO_CASI_LLENO = 5      # Con estas plazas libres o menos: "casi lleno"
 ```
 
 Solo se cuentan las detecciones de `CLASES_VEHICULO`; personas, bicis y demás objetos se descartan.
