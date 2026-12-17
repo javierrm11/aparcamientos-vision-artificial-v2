@@ -40,8 +40,10 @@ venv\Scripts\activate        # Windows
 ```
 
 ```bash
-pip install ultralytics opencv-python numpy "python-telegram-bot[job-queue]" python-dotenv
+pip install ultralytics opencv-python numpy "python-telegram-bot[job-queue]" python-dotenv lap
 ```
+
+`lap` lo necesita el seguimiento de vehículos (ByteTrack) del contador de entradas y salidas.
 
 El modelo `yolo11x.pt` se descarga automáticamente la primera vez.
 
@@ -55,6 +57,9 @@ aparcamiento/
 ├── marcar_plazas.py          # Herramienta para marcar zonas ROI
 ├── detector_yolo.py          # Detector principal (imagen, vídeo o webcam)
 ├── bot_telegram.py           # Bot de Telegram
+├── contador_entradas.py      # Contador de entradas y salidas (tracking + línea virtual)
+├── tests/
+│   └── test_contador.py      # Tests de la lógica de cruce de línea
 ├── collab_v1/                # Primera versión en notebook (Google Colab)
 ├── .env                      # Token del bot (no subir al repositorio)
 ├── .gitignore
@@ -68,10 +73,12 @@ aparcamiento/
     ├── ejemplo_mal_aparcado.jpg
     ├── spots.json            # Zonas ROI guardadas
     ├── prohibidas.json       # Zonas prohibidas (calles, pasos, salidas) para detectar mal aparcados
+    ├── linea_entrada.json    # Línea virtual de la entrada para el contador
     ├── estado_actual.json    # Estado más reciente (generado automáticamente)
     └── capturas/             # Histórico (al analizar una imagen o pulsar G en vídeo)
         ├── captura_YYYYMMDD_HHMMSS.png
-        └── estado_YYYYMMDD_HHMMSS.json
+        ├── estado_YYYYMMDD_HHMMSS.json
+        └── movimientos.csv   # Registro de entradas y salidas del contador
 ```
 
 ---
@@ -255,6 +262,65 @@ Detalles:
 
 ---
 
+## Paso 4 — Contador de entradas y salidas
+
+`contador_entradas.py` sigue a cada vehículo entre fotogramas (tracking con **ByteTrack**, integrado en ultralytics) y cuenta cuántos cruzan una **línea virtual** en la entrada, distinguiendo el sentido:
+
+- **Entrada**: el vehículo cruza hacia el lado "dentro" de la línea (el que señala la flecha verde).
+- **Salida**: cruza en sentido contrario.
+
+Cada movimiento se registra en `imgs/capturas/movimientos.csv` (hora, fuente, fotograma, id del vehículo y evento).
+
+### 1. Marcar la línea
+
+```bash
+python contador_entradas.py --marcar
+```
+
+Sobre el primer fotograma del vídeo: **dos clics** definen los extremos A y B, `I` invierte el sentido (qué lado cuenta como "dentro"), `S` guarda en `imgs/linea_entrada.json` y `Q` sale.
+
+El repositorio incluye una línea por defecto al fondo de la calle central, suponiendo que los coches entran por la parte de arriba de la imagen. **Conviene marcarla de nuevo** sobre la entrada real.
+
+### 2. Contar
+
+```bash
+python contador_entradas.py --fuente imgs/video.webm          # Vídeo
+python contador_entradas.py --fuente 0                        # Webcam
+python contador_entradas.py --fuente imgs/video.webm --guardar salida.mp4 --sin-ventana
+```
+
+| Argumento | Por defecto | Descripción |
+|-----------|-------------|-------------|
+| `--fuente` | `imgs/video.webm` | Vídeo o número de webcam |
+| `--linea` | `imgs/linea_entrada.json` | JSON con la línea virtual |
+| `--marcar` | off | Dibujar la línea en vez de contar |
+| `--conf` | `0.15` | Confianza mínima YOLO |
+| `--cada` | `1` | Procesar 1 de cada N fotogramas (más rápido, pero el tracking pierde precisión si N es alto) |
+| `--modelo` | `yolo11x.pt` | Pesos YOLO; `yolo11n.pt` va mucho más rápido en CPU |
+| `--guardar` | — | Guarda el vídeo anotado |
+| `--sin-ventana` | off | No abre ventana (para servidores) |
+
+A diferencia de `detector_yolo.py`, el vídeo se procesa **una sola vez** (en bucle contaría los mismos coches varias veces).
+
+### Cómo evita contar de más
+
+- Usa el **centro inferior** de cada caja, el punto donde el coche toca el suelo, que es más estable que el centro.
+- Hay una **zona muerta** de `MARGEN_LINEA` píxeles a cada lado de la línea: un coche parado encima con la caja temblando no genera cruces.
+- Solo cuenta cruces **a la altura del segmento** A–B, no de toda la recta.
+- Un vehículo que aparece por primera vez ya a un lado (por ejemplo, aparcado) no cuenta como entrada.
+
+### Tests
+
+```bash
+python tests/test_contador.py
+```
+
+Comprueban la lógica de cruce sin YOLO ni vídeo: sentido, inversión, temblores, ida y vuelta, cruces fuera del segmento y varios vehículos a la vez.
+
+> **Nota:** el `video.webm` de prueba es una escena estática (ningún coche entra ni sale), así que el contador da 0/0 con él. Se ha comprobado con un vídeo sintético en el que un coche cruza la línea y vuelve: cuenta 1 entrada y 1 salida con el mismo id de vehículo. Para verlo funcionar de verdad hace falta un vídeo de la cámara con tráfico.
+
+---
+
 ## Configuración principal (`config.py`)
 
 ```python
@@ -267,6 +333,8 @@ CLASES_VEHICULO  = [2, 3, 5, 7]  # COCO: coche, moto, autobús, camión
 AVISO_INTERVALO  = 30     # Segundos entre comprobaciones de /avisame
 AVISO_CASI_LLENO = 5      # Con estas plazas libres o menos: "casi lleno"
 SOLAPAMIENTO_PROHIBIDA = 0.40  # Fracción del bbox dentro de una zona prohibida para marcarlo como mal aparcado
+TRACKER          = "bytetrack.yaml"  # Seguimiento del contador de entradas y salidas
+MARGEN_LINEA     = 15     # Zona muerta (px) a cada lado de la línea virtual
 ```
 
 `SOLAPAMIENTO_PROHIBIDA` es más estricto que `SOLAPAMIENTO_MIN` para que un coche bien aparcado cuyo morro asoma un poco a la calle no cuente como mal aparcado.
