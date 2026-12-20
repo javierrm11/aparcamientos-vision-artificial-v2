@@ -16,7 +16,9 @@ Implementa un diseño de ejecución asíncrona para soportar concurrencia masiva
 import io
 import os
 import json
+import asyncio
 import itertools
+import threading
 import cv2
 from pathlib import Path
 from dotenv import load_dotenv
@@ -69,6 +71,11 @@ print(f"  → {len(prohibidas)} zonas prohibidas vigiladas para detectar mal apa
 
 # Último análisis realizado (lo usa /zonas para detallar la misma foto que se envió)
 ultimo_analisis = None
+
+# YOLO tarda varios segundos en CPU. Se ejecuta en un hilo aparte para que el bot
+# siga atendiendo mensajes mientras tanto, y el candado evita que dos análisis
+# (p. ej. un /estado y el aviso periódico) usen el modelo a la vez.
+_candado_yolo = threading.Lock()
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -172,6 +179,14 @@ def analizar_imagen() -> tuple[dict, bytes]:
     }, foto
 
 
+async def analizar_en_segundo_plano() -> tuple[dict, bytes]:
+    """Ejecuta analizar_imagen() en un hilo sin bloquear el bucle de Telegram."""
+    def _analizar():
+        with _candado_yolo:
+            return analizar_imagen()
+    return await asyncio.to_thread(_analizar)
+
+
 def texto_mal_aparcados(infracciones: list) -> str:
     """'🚨 Mal aparcados: 1 (Calle central)' o cadena vacía si no hay ninguno."""
     total = sum(i["vehiculos"] for i in infracciones)
@@ -268,7 +283,7 @@ async def boton_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         if query.data == "actualizar":
             await query.answer("🔍 Analizando aparcamiento...")
-            datos, foto = analizar_imagen()
+            datos, foto = await analizar_en_segundo_plano()
             await query.edit_message_media(
                 InputMediaPhoto(foto, caption=formatear_respuesta(datos)),
                 reply_markup=TECLADO_ESTADO,
@@ -346,7 +361,7 @@ async def comprobar_aparcamiento(context: ContextTypes.DEFAULT_TYPE):
     if not suscriptores:
         return
     try:
-        datos, foto = analizar_imagen()
+        datos, foto = await analizar_en_segundo_plano()
     except Exception as e:
         print(f"⚠ [AVISOS] Error al analizar: {e}")
         return
@@ -401,7 +416,7 @@ async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = await update.message.reply_text("🔍 Analizando aparcamiento...")
     try:
         # Invocamos el pipeline analítico
-        datos, foto = analizar_imagen()
+        datos, foto = await analizar_en_segundo_plano()
         
         # Eliminamos el mensaje temporal de espera de forma asíncrona
         await msg.delete()
@@ -441,7 +456,12 @@ def main():
     app.add_handler(CallbackQueryHandler(boton_handler))
 
     # Comprobación periódica para los avisos
-    app.job_queue.run_repeating(comprobar_aparcamiento, interval=AVISO_INTERVALO, first=AVISO_INTERVALO)
+    # misfire_grace_time: si el bot está ocupado y la comprobación llega tarde, se ejecuta
+    # igualmente en vez de saltarla. coalesce: si se acumulan varias, se hace solo una.
+    app.job_queue.run_repeating(
+        comprobar_aparcamiento, interval=AVISO_INTERVALO, first=AVISO_INTERVALO,
+        job_kwargs={"misfire_grace_time": AVISO_INTERVALO, "coalesce": True},
+    )
 
     # Escucha activa de texto plano (Cualquier mensaje activa el pipeline)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, msg_handler))
