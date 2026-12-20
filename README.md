@@ -55,6 +55,9 @@ aparcamiento/
 ├── marcar_plazas.py          # Herramienta para marcar zonas ROI
 ├── detector_yolo.py          # Detector principal (imagen, vídeo o webcam)
 ├── bot_telegram.py           # Bot de Telegram
+├── simulador.py              # Simulador de histórico: una lectura cada 5 minutos (datos simulados)
+├── tests/                    # Tests (python tests/test_simulador.py)
+├── datos/                    # historico.db y historico.csv (generados, no se suben)
 ├── collab_v1/                # Primera versión en notebook (Google Colab)
 ├── .env                      # Token del bot (no subir al repositorio)
 ├── .gitignore
@@ -255,6 +258,49 @@ Detalles:
 
 ---
 
+## Paso 4 — Histórico simulado (una lectura cada 5 minutos)
+
+Solo tenemos **3 fotos reales** de la cámara del instituto, y para hacer gráficas, estadísticas o predicciones hace falta un histórico. `simulador.py` **genera** una lectura cada 5 minutos con un perfil de ocupación realista y la guarda en SQLite (`datos/historico.db`).
+
+> ⚠ **Son datos simulados, no medidas reales.** Cada lectura se guarda con `origen = 'simulado'`; si algún día hay cámara, las lecturas reales irían en la misma tabla con `origen = 'real'`.
+
+```bash
+python simulador.py rellenar --dias 30   # genera el histórico de los últimos 30 días (8.640 lecturas)
+python simulador.py ahora                # guarda la lectura de este momento
+python simulador.py continuo             # una lectura cada 5 minutos (Ctrl+C para parar)
+python simulador.py resumen              # ocupación media por hora y por día de la semana
+python simulador.py exportar             # vuelca todo a datos/historico.csv (se abre con Excel)
+```
+
+### Cómo se simula
+
+- **Perfil de un día lectivo**: casi vacío de noche, se llena entre las 7:30 y las 9:00, pico a media mañana, bajón a las 14:45 (se va el turno de mañana), repunte a las 15:30 (llega el de tarde) y se vacía a partir de las 21:00. El viernes por la tarde viene menos gente.
+- **Calibrado con las 3 fotos reales** (lo que detecta YOLO en cada una):
+
+  | Foto | Momento | Real (YOLO) | Media simulada |
+  |------|---------|-------------|----------------|
+  | `3.png` | martes 13:48 | 18 ocupadas | 18,5 |
+  | `1.png` | martes 17:42 | 15 ocupadas | 14,9 |
+  | `2.png` | lunes 19:00 | 11 ocupadas | 11,5 |
+
+- **Calendario escolar**: fines de semana, festivos, Navidad, Semana Santa (calculada a partir de la Pascua) y julio-agosto casi vacíos.
+- **Variación**: cada día tiene un factor propio (días más llenos y más vacíos) y un ruido suave, para que un coche que entra o sale no cambie el parking de golpe.
+- **Zonas**: los coches se reparten entre las zonas según su `capacidad` en `spots.json`, sin pasarse nunca.
+- **Mal aparcados**: en hora punta, de vez en cuando alguien deja el coche en la calle central durante 10-60 minutos.
+- **Determinista**: la misma fecha y hora dan siempre la misma lectura, así que volver a ejecutar `rellenar` no cambia ni duplica datos. El modo `continuo` rellena los huecos si el programa estuvo parado (hasta 7 días).
+
+### Tabla `lecturas`
+
+| Columna | Ejemplo |
+|---------|---------|
+| `timestamp` | `2026-03-17T13:45:00` |
+| `origen` | `simulado` |
+| `total_plazas` / `libres` / `ocupadas` | `22` / `4` / `18` |
+| `mal_aparcados` | `1` |
+| `zonas` | `[{"id": 0, "coches_dentro": 2}, {"id": 1, "coches_dentro": 8}, ...]` |
+
+---
+
 ## Configuración principal (`config.py`)
 
 ```python
@@ -267,6 +313,8 @@ CLASES_VEHICULO  = [2, 3, 5, 7]  # COCO: coche, moto, autobús, camión
 AVISO_INTERVALO  = 30     # Segundos entre comprobaciones de /avisame
 AVISO_CASI_LLENO = 5      # Con estas plazas libres o menos: "casi lleno"
 SOLAPAMIENTO_PROHIBIDA = 0.40  # Fracción del bbox dentro de una zona prohibida para marcarlo como mal aparcado
+HISTORICO_DB      = Path("datos/historico.db")  # Histórico del simulador
+SIM_INTERVALO_MIN = 5                          # Minutos entre lecturas simuladas
 ```
 
 `SOLAPAMIENTO_PROHIBIDA` es más estricto que `SOLAPAMIENTO_MIN` para que un coche bien aparcado cuyo morro asoma un poco a la calle no cuente como mal aparcado.
@@ -412,8 +460,7 @@ Con zonas prohibidas: la furgoneta parada en mitad de la calle central se marca 
 
 | Mejora | Descripción |
 |--------|-------------|
-| **Histórico CSV/SQLite** | Registrar el estado cada N minutos para graficar la ocupación a lo largo del día |
-| **Panel web** | Dashboard con la imagen en vivo y gráfica de ocupación (Flask + Chart.js) |
+| **Panel web** | Dashboard con la imagen en vivo y gráficas de ocupación a partir de `datos/historico.db` (Flask + Chart.js) |
 | **API REST** | Endpoint `/api/estado` que devuelve el JSON para integrarlo con otros sistemas |
 | **Despliegue como servicio** | Ejecutar el bot como servicio de Windows (`sc create`) o systemd en Linux |
 

@@ -35,6 +35,11 @@ SUSCRIPTORES_JSON = Path("suscriptores.json")   # Chats suscritos (no se sube al
 AVISO_INTERVALO   = 30                          # Segundos entre comprobaciones automáticas
 AVISO_CASI_LLENO  = 5                           # Con estas plazas libres o menos: "casi lleno"
 
+# ── HISTÓRICO Y SIMULADOR (simulador.py) ─────────────────────────────────────
+HISTORICO_DB      = Path("datos/historico.db")  # SQLite con una lectura cada 5 min (no se sube)
+HISTORICO_CSV     = Path("datos/historico.csv") # Exportación para Excel
+SIM_INTERVALO_MIN = 5                           # Minutos entre lecturas simuladas
+
 # ── PALETA CROMÁTICA GLOBAL BGR (OpenCV) ORIGINAL ────────────────────────────
 COL_LIBRE         = (0, 220, 80)                # Verde  — zona con plazas libres
 COL_PARCIAL       = (0, 165, 255)               # Naranja — zona parcialmente ocupada
