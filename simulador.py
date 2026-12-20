@@ -252,6 +252,26 @@ def ultima_lectura(con, origen="simulado"):
     return datetime.fromisoformat(fila[0]) if fila[0] else None
 
 
+def poner_al_dia(con, capacidades, dias_iniciales=30, max_dias=90) -> int:
+    """Rellena desde la última lectura hasta ahora (o los últimos `dias_iniciales`
+    si la base está vacía). Así el panel y el bot siempre tienen datos actuales
+    aunque nadie haya dejado el modo `continuo` encendido."""
+    ahora = redondear(datetime.now())
+    ultima = ultima_lectura(con)
+    if ultima is None:
+        desde = ahora - timedelta(days=dias_iniciales)
+    elif ultima >= ahora:
+        return 0
+    else:
+        desde = max(ultima + timedelta(minutes=SIM_INTERVALO_MIN), ahora - timedelta(days=max_dias))
+    return rellenar(con, desde, ahora, capacidades)
+
+
+def capacidades_parking() -> list:
+    spots = cargar_spots(SPOTS_JSON)
+    return capacidades_zonas(spots) if spots else [NUM_PLAZAS]
+
+
 def redondear(momento: datetime) -> datetime:
     """Baja al inicio del bloque de 5 minutos (17:43:12 → 17:40:00)."""
     return momento.replace(minute=momento.minute - momento.minute % SIM_INTERVALO_MIN,
@@ -284,15 +304,11 @@ def cmd_continuo(con, capacidades):
     try:
         while True:
             ahora = redondear(datetime.now())
-            ultima = ultima_lectura(con)
-            # Si el programa estuvo parado, se rellenan los huecos (máximo 7 días).
-            if ultima and ahora - ultima > timedelta(minutes=SIM_INTERVALO_MIN):
-                desde = max(ultima + timedelta(minutes=SIM_INTERVALO_MIN), ahora - timedelta(days=7))
-                n = rellenar(con, desde, ahora - timedelta(minutes=SIM_INTERVALO_MIN), capacidades)
-                print(f"↺ Rellenados {n} huecos desde {desde:%d/%m %H:%M}")
-            lectura = lectura_en(ahora, capacidades)
-            guardar(con, [lectura])
-            print(linea(lectura))
+            # Si el programa estuvo parado, se rellenan también los huecos.
+            n = poner_al_dia(con, capacidades)
+            if n > 1:
+                print(f"↺ Rellenadas {n - 1} lecturas que faltaban")
+            print(linea(lectura_en(ahora, capacidades)))
             siguiente = ahora + timedelta(minutes=SIM_INTERVALO_MIN)
             time.sleep(max(1.0, (siguiente - datetime.now()).total_seconds()))
     except KeyboardInterrupt:
@@ -350,8 +366,7 @@ def main():
     sub.add_parser("exportar", help="Exporta el histórico a CSV")
     args = parser.parse_args()
 
-    spots = cargar_spots(SPOTS_JSON)
-    capacidades = capacidades_zonas(spots) if spots else [NUM_PLAZAS]
+    capacidades = capacidades_parking()
     con = conectar()
     try:
         if args.comando == "rellenar":

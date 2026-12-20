@@ -40,7 +40,7 @@ venv\Scripts\activate        # Windows
 ```
 
 ```bash
-pip install ultralytics opencv-python numpy "python-telegram-bot[job-queue]" python-dotenv
+pip install ultralytics opencv-python numpy "python-telegram-bot[job-queue]" python-dotenv flask
 ```
 
 El modelo `yolo11x.pt` se descarga automáticamente la primera vez.
@@ -56,7 +56,12 @@ aparcamiento/
 ├── detector_yolo.py          # Detector principal (imagen, vídeo o webcam)
 ├── bot_telegram.py           # Bot de Telegram
 ├── simulador.py              # Simulador de histórico: una lectura cada 5 minutos (datos simulados)
-├── tests/                    # Tests (python tests/test_simulador.py)
+├── historico.py              # Análisis del histórico: patrón habitual, predicción, mejores horas, mapa de calor
+├── graficas.py               # Gráfica PNG del día para el bot (/historial)
+├── panel_web.py              # Panel web (Flask) con gráficas y previsión
+├── templates/panel.html      # Página del panel
+├── static/                   # CSS, JS del panel y Chart.js (incluido, funciona sin internet)
+├── tests/                    # Tests (python tests/test_simulador.py, python tests/test_historico.py)
 ├── datos/                    # historico.db y historico.csv (generados, no se suben)
 ├── collab_v1/                # Primera versión en notebook (Google Colab)
 ├── .env                      # Token del bot (no subir al repositorio)
@@ -72,6 +77,7 @@ aparcamiento/
     ├── spots.json            # Zonas ROI guardadas
     ├── prohibidas.json       # Zonas prohibidas (calles, pasos, salidas) para detectar mal aparcados
     ├── estado_actual.json    # Estado más reciente (generado automáticamente)
+    ├── ultima_foto.jpg       # Última foto anotada por el bot (la muestra el panel; no se sube)
     └── capturas/             # Histórico (al analizar una imagen o pulsar G en vídeo)
         ├── captura_YYYYMMDD_HHMMSS.png
         └── estado_YYYYMMDD_HHMMSS.json
@@ -172,6 +178,8 @@ python bot_telegram.py
 | `/estado` | Analiza la siguiente imagen de prueba y devuelve la foto anotada con plazas libres/ocupadas |
 | `/plazas` | Igual que `/estado` |
 | `/zonas` | Detalle por zona del último análisis (vehículos/capacidad y color del semáforo). No avanza a la siguiente imagen |
+| `/historial` | Gráfica de la ocupación de hoy (real, habitual y previsión) con las franjas en las que suele haber sitio |
+| `/prediccion [mañana] [hora]` | Plazas libres previstas a esa hora, p. ej. `/prediccion 9:00` o `/prediccion mañana 8:30`. Sin hora: dentro de una hora |
 | `/avisame` | Activa los avisos: el bot te escribe cuando el aparcamiento cambia de estado |
 | `/noavisar` | Desactiva los avisos |
 | Cualquier texto | Igual que `/estado` |
@@ -287,7 +295,7 @@ python simulador.py exportar             # vuelca todo a datos/historico.csv (se
 - **Variación**: cada día tiene un factor propio (días más llenos y más vacíos) y un ruido suave, para que un coche que entra o sale no cambie el parking de golpe.
 - **Zonas**: los coches se reparten entre las zonas según su `capacidad` en `spots.json`, sin pasarse nunca.
 - **Mal aparcados**: en hora punta, de vez en cuando alguien deja el coche en la calle central durante 10-60 minutos.
-- **Determinista**: la misma fecha y hora dan siempre la misma lectura, así que volver a ejecutar `rellenar` no cambia ni duplica datos. El modo `continuo` rellena los huecos si el programa estuvo parado (hasta 7 días).
+- **Determinista**: la misma fecha y hora dan siempre la misma lectura, así que volver a ejecutar `rellenar` no cambia ni duplica datos. El modo `continuo`, el panel y el bot rellenan solos lo que falte hasta el momento actual, así que no hace falta dejar el simulador encendido.
 
 ### Tabla `lecturas`
 
@@ -298,6 +306,51 @@ python simulador.py exportar             # vuelca todo a datos/historico.csv (se
 | `total_plazas` / `libres` / `ocupadas` | `22` / `4` / `18` |
 | `mal_aparcados` | `1` |
 | `zonas` | `[{"id": 0, "coches_dentro": 2}, {"id": 1, "coches_dentro": 8}, ...]` |
+
+---
+
+## Paso 5 — Panel web, `/historial` y predicción
+
+### Panel web
+
+```bash
+python panel_web.py                  # abrir http://localhost:5000
+python panel_web.py --host 0.0.0.0   # para abrirlo desde el móvil en la misma red (http://IP-del-PC:5000)
+```
+
+- **Indicadores**: plazas libres ahora, lo habitual a esta hora, previsión a 1 hora (con margen), mal aparcados y error de la predicción.
+- **Gráfica del día** (Ayer / Hoy / Mañana o cualquier fecha): ocupación real, lo habitual y la previsión del resto del día con su banda de días buenos/malos. Al pasar el ratón muestra todos los valores de esa hora, y debajo hay una tabla con los datos. Se puede enlazar un día concreto con `?fecha=AAAA-MM-DD`.
+- **Mapa de calor**: ocupación media por día de la semana y hora (últimas 4 semanas).
+- **Zonas** y **cuándo suele haber sitio**.
+- **Última foto analizada por YOLO**: la que guardó el bot en el último `/estado` (esta sí es real).
+- Se refresca solo cada minuto y respeta el modo claro/oscuro del sistema. Chart.js va incluido en `static/vendor/`, así que funciona sin internet.
+
+API (JSON): `/api/resumen`, `/api/dia?fecha=AAAA-MM-DD`, `/api/mapa_calor?semanas=4`, y `/foto`.
+
+### Bot: `/historial` y `/prediccion`
+
+```
+/prediccion mañana 9:00
+
+🔮 Previsión para mañana (lunes) a las 09:00
+🅿️ Unas 3 plazas libres de 22 (entre 2 y 4 según el día)
+🟠 Lo normal es que esté casi lleno.
+✅ Horas con sitio ese día: 07:00–08:30, 14:25–22:00
+🎯 Error medio de la predicción: 1,3 plazas (probada en 10 días)
+ℹ️ Calculado con el histórico simulado.
+```
+
+`/historial` envía una gráfica como la del panel con un resumen: plazas libres ahora, lo habitual a esta hora, previsión para dentro de una hora y franjas con sitio que quedan (o las de mañana si ya es de noche).
+
+### Cómo se predice (`historico.py`)
+
+1. **Días parecidos**: los últimos 6 días del mismo tipo, antes del día a predecir (si es lectivo, el mismo día de la semana: los lunes con los lunes; si no, días no lectivos).
+2. **Patrón habitual**: para cada franja de 5 minutos, la **mediana** de esos días y la banda **p10–p90** (día bueno / día malo), suavizadas con una media móvil de 30 minutos.
+3. **Corrección con el dato actual**: si ahora hay más (o menos) coches de lo habitual, la previsión se desplaza esa diferencia, y el efecto se reduce a la mitad cada hora.
+4. **Mejores horas**: franjas entre las 7:00 y las 22:00 con al menos 6 plazas libres previstas (más de las que el bot considera "casi lleno") durante 15 minutos o más.
+5. **Evaluación**: se predicen los últimos 10 días lectivos usando solo los días anteriores a cada uno y se compara con lo que pasó. Con el histórico simulado: **error medio ≈ 1,3 plazas** y **más del 85 % de las franjas con error de 2 plazas o menos**.
+
+> Como los datos son simulados, la evaluación mide si el método funciona, no la realidad del parking. El mismo código serviría con lecturas reales (`origen = 'real'`).
 
 ---
 
@@ -315,6 +368,7 @@ AVISO_CASI_LLENO = 5      # Con estas plazas libres o menos: "casi lleno"
 SOLAPAMIENTO_PROHIBIDA = 0.40  # Fracción del bbox dentro de una zona prohibida para marcarlo como mal aparcado
 HISTORICO_DB      = Path("datos/historico.db")  # Histórico del simulador
 SIM_INTERVALO_MIN = 5                          # Minutos entre lecturas simuladas
+ULTIMA_FOTO       = Path("imgs/ultima_foto.jpg") # Última foto del bot, la enseña el panel
 ```
 
 `SOLAPAMIENTO_PROHIBIDA` es más estricto que `SOLAPAMIENTO_MIN` para que un coche bien aparcado cuyo morro asoma un poco a la calle no cuente como mal aparcado.
@@ -460,7 +514,6 @@ Con zonas prohibidas: la furgoneta parada en mitad de la calle central se marca 
 
 | Mejora | Descripción |
 |--------|-------------|
-| **Panel web** | Dashboard con la imagen en vivo y gráficas de ocupación a partir de `datos/historico.db` (Flask + Chart.js) |
 | **API REST** | Endpoint `/api/estado` que devuelve el JSON para integrarlo con otros sistemas |
 | **Despliegue como servicio** | Ejecutar el bot como servicio de Windows (`sc create`) o systemd en Linux |
 

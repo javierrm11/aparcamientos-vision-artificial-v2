@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aparcamiento · IES Gran Capitán</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}">
+</head>
+<body>
+<div class="pagina">
+
+  <header class="cabecera">
+    <div>
+      <h1>Aparcamiento IES Gran Capitán</h1>
+      <p class="subtitulo">Ocupación, histórico y previsión · <span id="actualizado">cargando…</span></p>
+    </div>
+    <span class="aviso-simulado" title="El histórico lo genera simulador.py calibrado con 3 fotos reales">
+      Datos simulados
+    </span>
+  </header>
+
+  <!-- Indicadores principales -->
+  <section class="indicadores" aria-label="Resumen">
+    <article class="tarjeta indicador principal">
+      <h2>Plazas libres ahora</h2>
+      <p class="cifra"><span id="libres">–</span><span class="de"> / <span id="total">–</span></span></p>
+      <p class="estado" id="estado"></p>
+    </article>
+    <article class="tarjeta indicador">
+      <h2>Lo habitual a esta hora</h2>
+      <p class="cifra"><span id="habitual">–</span><span class="de"> libres</span></p>
+      <p class="detalle" id="habitual-detalle">mediana de los últimos días parecidos</p>
+    </article>
+    <article class="tarjeta indicador">
+      <h2>Previsión a 1 hora</h2>
+      <p class="cifra"><span id="prevision">–</span><span class="de"> libres</span></p>
+      <p class="detalle" id="prevision-detalle"></p>
+    </article>
+    <article class="tarjeta indicador">
+      <h2>Mal aparcados</h2>
+      <p class="cifra"><span id="mal">–</span></p>
+      <p class="detalle">vehículos en la calle central</p>
+    </article>
+    <article class="tarjeta indicador">
+      <h2>Error de la predicción</h2>
+      <p class="cifra"><span id="error">–</span><span class="de"> plazas</span></p>
+      <p class="detalle" id="error-detalle"></p>
+    </article>
+  </section>
+
+  <!-- Filtro de día: afecta a la gráfica de abajo -->
+  <nav class="filtros" aria-label="Elegir día">
+    <div class="segmentos" role="group">
+      <button type="button" data-desplazamiento="-1">Ayer</button>
+      <button type="button" data-desplazamiento="0" aria-pressed="true">Hoy</button>
+      <button type="button" data-desplazamiento="1">Mañana</button>
+    </div>
+    <label class="selector-fecha">
+      <span>Día</span>
+      <input type="date" id="fecha">
+    </label>
+  </nav>
+
+  <section class="tarjeta">
+    <div class="tarjeta-cabecera">
+      <div>
+        <h2 id="titulo-dia">Ocupación del día</h2>
+        <p class="detalle" id="subtitulo-dia"></p>
+      </div>
+      <p class="franjas" id="franjas-dia"></p>
+    </div>
+    <div class="grafica-caja">
+      <canvas id="grafica-dia" role="img" aria-label="Plazas ocupadas a lo largo del día"></canvas>
+    </div>
+    <details class="tabla-datos">
+      <summary>Ver datos en tabla (cada hora)</summary>
+      <div class="tabla-scroll">
+        <table>
+          <thead><tr><th>Hora</th><th>Ocupación</th><th>Lo habitual</th><th>Previsión</th></tr></thead>
+          <tbody id="tabla-dia"></tbody>
+        </table>
+      </div>
+    </details>
+  </section>
+
+  <div class="rejilla-2">
+    <section class="tarjeta">
+      <div class="tarjeta-cabecera">
+        <div>
+          <h2>Ocupación media por día y hora</h2>
+          <p class="detalle" id="subtitulo-calor">últimas 4 semanas</p>
+        </div>
+      </div>
+      <div class="mapa-calor" id="mapa-calor" role="table" aria-label="Ocupación media por día de la semana y hora"></div>
+      <div class="escala">
+        <span>0 %</span><span class="escala-barra" aria-hidden="true"></span><span>100 %</span>
+      </div>
+    </section>
+
+    <section class="tarjeta">
+      <div class="tarjeta-cabecera">
+        <div>
+          <h2>Ocupación por zonas</h2>
+          <p class="detalle">última lectura</p>
+        </div>
+      </div>
+      <div id="zonas" class="zonas"></div>
+      <h3 class="subapartado">Cuándo suele haber sitio</h3>
+      <p class="detalle" id="mejores-horas"></p>
+    </section>
+  </div>
+
+  <section class="tarjeta">
+    <div class="tarjeta-cabecera">
+      <div>
+        <h2>Última foto analizada por YOLO</h2>
+        <p class="detalle" id="foto-detalle">foto real de la cámara, analizada en la última consulta al bot</p>
+      </div>
+    </div>
+    <img id="foto" class="foto" alt="Foto anotada del aparcamiento con las zonas y los vehículos detectados">
+  </section>
+
+  <footer class="pie">
+    Histórico generado por <code>simulador.py</code> (una lectura cada 5 minutos) y calibrado con 3 fotos reales.
+    La previsión es la mediana de los últimos días parecidos, corregida con la lectura actual.
+  </footer>
+</div>
+
+<div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+
+<script src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
+<script src="{{ url_for('static', filename='panel.js') }}"></script>
+</body>
+</html>

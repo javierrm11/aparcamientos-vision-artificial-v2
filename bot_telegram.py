@@ -21,6 +21,7 @@ import itertools
 import threading
 import cv2
 from pathlib import Path
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
 # Librerías del Framework Asíncrono de Telegram
@@ -36,13 +37,16 @@ from telegram.ext import (
 # REFACTORIZACIÓN INTEGRAL: Sincronización absoluta con el motor core y configuración
 from config import (
     SPOTS_JSON, ESTADO_ACTUAL, NUM_PLAZAS, CONF_UMBRAL, MODELO_YOLO,
-    SUSCRIPTORES_JSON, AVISO_INTERVALO, AVISO_CASI_LLENO, PROHIBIDAS_JSON,
+    SUSCRIPTORES_JSON, AVISO_INTERVALO, AVISO_CASI_LLENO, PROHIBIDAS_JSON, ULTIMA_FOTO,
 )
 from detector_yolo import (
     cargar_spots, detectar, calcular_resultados, dibujar, guardar_estado_actual,
     capacidades_zonas, nivel_zona,
     cargar_prohibidas, calcular_infracciones, resumen_infracciones,
 )
+import simulador
+import historico
+from graficas import grafica_dia
 
 # Cargamos el archivo de entorno local con las credenciales de seguridad (.env)
 load_dotenv()
@@ -164,6 +168,7 @@ def analizar_imagen() -> tuple[dict, bytes]:
     # (lo cual generaría latencia por operaciones de lectura/escritura de E/S), codificamos la 
     # matriz de píxeles directamente en formato binario JPEG en la memoria RAM usando io.BytesIO.
     _, buf = cv2.imencode(".jpg", frame_viz)
+    ULTIMA_FOTO.write_bytes(buf.tobytes())   # El panel web enseña la última foto analizada
     foto = io.BytesIO(buf.tobytes())
     foto.name = "estado.jpg" # Metadato requerido por Telegram para el buffer multimedia
 
@@ -259,7 +264,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "👋 Hola. Soy el sistema de Inteligencia Artificial del IES Gran Capitán.\n\n"
         "Escríbeme cualquier mensaje o usa /estado para consultar el aforo en tiempo real.\n"
         "Con /zonas te detallo cuántos vehículos hay en cada zona.\n"
-        "Con /avisame te escribo cuando el aparcamiento se llene o quede sitio (/noavisar para dejarlo)."
+        "Con /avisame te escribo cuando el aparcamiento se llene o quede sitio (/noavisar para dejarlo).\n"
+        "Con /historial te enseño la gráfica de hoy y con /prediccion 9:00 cuántas plazas habrá a esa hora."
     )
 
 
@@ -400,11 +406,109 @@ async def enviar_a_suscriptores(bot, texto: str, imagen: bytes = None):
             print(f"⚠ [AVISOS] No se pudo avisar a {chat_id}: {e}")
 
 
+# ── HISTÓRICO Y PREDICCIÓN (/historial, /prediccion) ─────────────────────────
+# Usan el histórico de datos/historico.db (datos simulados, una lectura cada 5 min).
+# Antes de cada consulta se rellena lo que falte hasta ahora, así no hace falta
+# tener `python simulador.py continuo` encendido.
+
+def _con_historico():
+    con = simulador.conectar()
+    simulador.poner_al_dia(con, simulador.capacidades_parking())
+    return con
+
+
+def informe_historial() -> tuple[str, bytes]:
+    """Texto + gráfica PNG de cómo va el día."""
+    con = _con_historico()
+    try:
+        d = historico.datos_hoy(con)
+    finally:
+        con.close()
+    if d["prevision"] is None or d["lectura"] is None:
+        return "Aún no hay histórico suficiente. Ejecuta: python simulador.py rellenar --dias 30", None
+
+    hoy = d["ahora"].date()
+    png = grafica_dia(hoy, d["real"], d["habitual"], d["prevision"], d["ahora"])
+    lectura = d["lectura"]
+    lineas = [f"📈 Hoy, {historico.DIAS_SEMANA[hoy.weekday()].lower()} {hoy:%d/%m} (datos simulados)",
+              f"🅿️ Ahora: {plazas_libres_txt(lectura['libres'])} de {lectura['total_plazas']}"]
+    if d["libres_habitual"] is not None:
+        lineas.append(f"📊 Lo habitual a esta hora: {d['libres_habitual']} libres")
+    p = d["prevision_1h"]
+    if p:
+        lineas.append(f"🔮 A las {p['momento']:%H:%M}: unas {p['libres']} libres "
+                      f"(entre {p['min_libres']} y {p['max_libres']})")
+    if d["franjas_resto"]:
+        lineas.append(f"✅ Suele haber sitio: {historico.texto_franjas(d['franjas_resto'])}")
+    elif d["ahora"].hour >= historico.HORA_CIERRE:
+        lineas.append(f"🌙 Mañana suele haber sitio: {historico.texto_franjas(d['franjas_manana'])}")
+    else:
+        lineas.append("⛔ Lo que queda de hoy suele estar casi lleno.")
+    return "\n".join(lineas), png
+
+
+def texto_prediccion(args) -> str:
+    ahora = datetime.now()
+    momento = historico.leer_hora_pedida(args, ahora)
+    con = _con_historico()
+    try:
+        dias = historico.cargar_dias(con, ahora.date() - timedelta(days=70), ahora.date())
+    finally:
+        con.close()
+    p = historico.prevision_en(dias, momento, ahora)
+    if p is None:
+        return "Aún no hay histórico suficiente. Ejecuta: python simulador.py rellenar --dias 30"
+
+    dia = momento.date()
+    cuando = "hoy" if dia == ahora.date() else (
+        "mañana" if dia == ahora.date() + timedelta(days=1) else f"el {dia:%d/%m}")
+    estado = estado_general(p["libres"])
+    resumen = {"lleno": "🔴 Lo normal es que esté lleno.",
+               "casi_lleno": "🟠 Lo normal es que esté casi lleno.",
+               "libre": "🟢 Lo normal es que haya sitio."}[estado]
+    pred_dia = historico.prevision(dias, dia, ahora)
+    franjas = historico.mejores_horas(pred_dia["mediana"])
+    ev = historico.evaluar(dias)
+    lineas = [
+        f"🔮 Previsión para {cuando} ({historico.DIAS_SEMANA[dia.weekday()].lower()}) a las {momento:%H:%M}",
+        f"🅿️ Unas {plazas_libres_txt(p['libres'])} de {NUM_PLAZAS} (entre {p['min_libres']} y {p['max_libres']} según el día)",
+        resumen,
+        f"✅ Horas con sitio ese día: {historico.texto_franjas(franjas)}",
+    ]
+    if ev["error_medio"] is not None:
+        lineas.append(f"🎯 Error medio de la predicción: {ev['error_medio']:.1f} plazas "
+                      f"(probada en {ev['dias']} días)".replace(".", ",", 1))
+    lineas.append("ℹ️ Calculado con el histórico simulado.")
+    return "\n".join(lineas)
+
+
+async def cmd_historial(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        texto, png = await asyncio.to_thread(informe_historial)
+        if png is None:
+            await update.message.reply_text(texto)
+        else:
+            await update.message.reply_photo(photo=png, caption=texto)
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ Error al generar el historial: {e}")
+
+
+async def cmd_prediccion(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        await update.message.reply_text(await asyncio.to_thread(texto_prediccion, context.args))
+    except ValueError as e:
+        await update.message.reply_text(f"⚠️ {e}")
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ Error al calcular la predicción: {e}")
+
+
 async def registrar_comandos(app):
     """Publica el menú de comandos que Telegram muestra al escribir '/'."""
     await app.bot.set_my_commands([
         BotCommand("estado",   "Plazas libres con foto"),
         BotCommand("zonas",    "Detalle por zonas"),
+        BotCommand("historial", "Gráfica de ocupación de hoy"),
+        BotCommand("prediccion", "Plazas previstas a una hora (ej: /prediccion 9:00)"),
         BotCommand("avisame",  "Avisarme cuando cambie el estado"),
         BotCommand("noavisar", "Desactivar los avisos"),
     ])
@@ -451,6 +555,8 @@ def main():
     app.add_handler(CommandHandler("estado",   cmd_estado))
     app.add_handler(CommandHandler("plazas",   cmd_estado))
     app.add_handler(CommandHandler("zonas",    cmd_zonas))
+    app.add_handler(CommandHandler("historial",  cmd_historial))
+    app.add_handler(CommandHandler("prediccion", cmd_prediccion))
     app.add_handler(CommandHandler("avisame",  cmd_avisame))
     app.add_handler(CommandHandler("noavisar", cmd_noavisar))
     app.add_handler(CallbackQueryHandler(boton_handler))
