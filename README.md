@@ -59,8 +59,10 @@ aparcamiento/
 ├── historico.py              # Análisis del histórico: patrón habitual, predicción, mejores horas, mapa de calor
 ├── graficas.py               # Gráfica PNG del día para el bot (/historial)
 ├── panel_web.py              # Panel web (Flask) con gráficas y previsión
-├── templates/panel.html      # Página del panel
-├── static/                   # CSS, JS del panel y Chart.js (incluido, funciona sin internet)
+├── templates/panel.html      # Página del panel (y _iconos.html con sus iconos SVG)
+├── static/panel/             # panel.css y panel.js
+├── static/fonts/             # Fuentes Barlow (incluidas, licencia OFL)
+├── static/vendor/            # Chart.js (incluido, funciona sin internet)
 ├── tests/                    # Tests (python tests/test_simulador.py, python tests/test_historico.py)
 ├── datos/                    # historico.db y historico.csv (generados, no se suben)
 ├── collab_v1/                # Primera versión en notebook (Google Colab)
@@ -318,12 +320,12 @@ python panel_web.py                  # abrir http://localhost:5000
 python panel_web.py --host 0.0.0.0   # para abrirlo desde el móvil en la misma red (http://IP-del-PC:5000)
 ```
 
-- **Indicadores**: plazas libres ahora, lo habitual a esta hora, previsión a 1 hora (con margen), mal aparcados y error de la predicción.
+- **Última foto analizada por YOLO**, en grande arriba: la que guardó el bot en el último `/estado` (esta sí es real; si aún no hay ninguna, se ve `imgs/ejemplo1.png`).
+- **Indicadores** en la columna de la izquierda: plazas libres ahora, lo habitual a esta hora, previsión a 1 hora (con margen), mal aparcados y error de la predicción.
 - **Gráfica del día** (Ayer / Hoy / Mañana o cualquier fecha): ocupación real, lo habitual y la previsión del resto del día con su banda de días buenos/malos. Al pasar el ratón muestra todos los valores de esa hora, y debajo hay una tabla con los datos. Se puede enlazar un día concreto con `?fecha=AAAA-MM-DD`.
 - **Mapa de calor**: ocupación media por día de la semana y hora (últimas 4 semanas).
 - **Zonas** y **cuándo suele haber sitio**.
-- **Última foto analizada por YOLO**: la que guardó el bot en el último `/estado` (esta sí es real).
-- Se refresca solo cada minuto y respeta el modo claro/oscuro del sistema. Chart.js va incluido en `static/vendor/`, así que funciona sin internet.
+- Tema oscuro tipo asfalto (pintura blanca y amarillo de calle prohibida). Se refresca solo cada minuto. En el móvil la foto queda arriba y el resto debajo. Chart.js y las fuentes van incluidos, así que funciona sin internet.
 
 API (JSON): `/api/resumen`, `/api/dia?fecha=AAAA-MM-DD`, `/api/mapa_calor?semanas=4`, y `/foto`.
 
